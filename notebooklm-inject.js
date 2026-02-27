@@ -620,8 +620,10 @@ if (window.__GE_NLM_INJECT_LOADED) {
             const itemType = detectItemType(itemContainer || rowContainer);
 
             // 过滤不支持的类型
-            // 排除：信息图、音频、视频、测验、闪卡、源文件
-            const unsupportedTypes = ['信息图', '音频概览', '视频概览', '测验', '闪卡', '源文件'];
+            // 排除：信息图、音频、视频、测验、闪卡、源文件、演示文稿、数据表格
+            // 既然列表隔空提取不能 100% 保证对重型组件（如带 Canvas 的 PPT 或无限滚动的 Grid）的读取，干脆在列表页隐藏按钮
+            // 引导用户去详情页去拿，那里依然是百发百中的
+            const unsupportedTypes = ['信息图', '音频概览', '视频概览', '测验', '闪卡', '源文件', '演示文稿', '数据表格'];
             if (unsupportedTypes.includes(itemType)) {
                 // 明确不支持的类型，跳过
                 continue;
