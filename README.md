@@ -69,26 +69,4 @@
 
 ---
 
-## 🏗️ 技术架构与反思
-
-### 架构说明
-- `content.js`: **Gemini 引擎**。负责 Gemini 页面的 DOM 解析、Shadow DOM 穿透、Markdown 转换及文件名智能生成。
-- `notebooklm-inject.js`: **NotebookLM UI 层**。负责注入悬浮面板、处理下拉自动补全、DOM 事件监听。
-- `notebooklm-content.js`: **NotebookLM 数据层**。负责 RPC 协议逆向调用、Notebook 列表获取与过滤、跨标签页任务执行。
-- `background.js`: **中央调度器**。协调 Gemini 与 NotebookLM 之间的跨标签页通信。
-
-### 开发总结与反思 (v2.2.0)
-在开发过程中，我们通过 **U型思考** 解决了以下关键问题：
-
-1.  **文件名语义化**：
-    *   *问题*：默认文件名无法区分内容。
-    *   *解法*：引入多级回退策略（标题 -> 提问摘要 -> 时间戳），并针对 Snippet 引入内容摘要算法。
-2.  **交互干扰最小化**：
-    *   *问题*：原生模态对话框打断心流，且遮挡内容。
-    *   *解法*：重构为 Popover（悬浮面板），支持点击外部自动关闭，并实现智能边界检测（Flip Up）。
-3.  **数据噪音清洗**：
-    *   *问题*：RPC 接口返回大量官方示例笔记本。
-    *   *解法*：在数据层引入过滤中间件，建立黑名单机制，确保用户只看到自己的数据。
-
----
 *Created by the Antigravity Agent framework.*
