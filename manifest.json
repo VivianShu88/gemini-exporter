@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "GeminiExport",
-  "version": "1.5.4",
+  "version": "2.1.1",
   "description": "Export Gemini chats to Markdown or import to NotebookLM.",
   "permissions": [
     "activeTab",
     "scripting",
     "downloads",
     "storage",
-    "tabs"
+    "tabs",
+    "contextMenus"
   ],
   "background": {
     "service_worker": "background.js"
@@ -41,7 +42,9 @@
         "https://notebooklm.google.com/*"
       ],
       "js": [
-        "notebooklm-content.js"
+        "turndown.js",
+        "notebooklm-content.js",
+        "notebooklm-inject.js"
       ]
     }
   ],

@@ -25,9 +25,19 @@ if (window.__GE_NLM_LOADED) {
             const match2 = document.documentElement.innerHTML.match(/(boq_labs-tailwind-frontend_\d{8}\.\d+_p\d+)/);
             if (match2) return match2[1];
         } catch (e) { }
-        // 兜底：使用最后已知版本（可能过期）
+        
+        // 尝试方式三：在 script 标签中查找
+        try {
+             const scripts = document.querySelectorAll('script');
+             for (const s of scripts) {
+                 const m = s.textContent.match(/(boq_labs-tailwind-frontend_\d{8}\.\d+_p\d+)/);
+                 if (m) return m[1];
+             }
+        } catch (e) {}
+
+        // 兜底：更新到 2025 年 2 月可能的版本
         console.warn('Gemini Exporter: 无法动态获取 BL 版本，使用兜底值');
-        return 'boq_labs-tailwind-frontend_20250129.00_p0';
+        return 'boq_labs-tailwind-frontend_20250218.00_p1';
     }
 
     // RPC 方法 ID（来自 notebooklm-kit 逆向工程）
@@ -36,6 +46,29 @@ if (window.__GE_NLM_LOADED) {
         CREATE_NOTEBOOK: 'CCqFvf',  // createProject
         ADD_SOURCES: 'izAoDd',  // addSources
     };
+    
+    // 工具：递归查找 UUID
+    function deepFindUUIDs(obj, results = []) {
+        if (!obj || typeof obj !== 'object') return results;
+        if (Array.isArray(obj)) {
+            for (const item of obj) {
+                if (typeof item === 'string') {
+                    // 匹配 Notebook ID 格式 (UUID)
+                    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item)) {
+                        results.push(item);
+                    }
+                } else {
+                    deepFindUUIDs(item, results);
+                }
+            }
+        } else {
+            // 对象遍历
+             for (const key in obj) {
+                 deepFindUUIDs(obj[key], results);
+             }
+        }
+        return results;
+    }
 
     // ============================================================
     // 获取 at token（Google 页面内标准位置）
@@ -109,47 +142,70 @@ if (window.__GE_NLM_LOADED) {
     // ============================================================
 
     async function listNotebooks() {
+        console.log('Gemini Exporter (NLM): 正在调用 listNotebooks RPC...');
         const data = await nlmRPC(RPC.LIST_NOTEBOOKS, [null, 1, null, [2]]);
         const notebooks = [];
 
-        if (!Array.isArray(data)) return notebooks;
+        if (!Array.isArray(data)) {
+            console.warn('Gemini Exporter (NLM): listNotebooks 响应非数组', data);
+            return notebooks;
+        }
 
         const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-/i;
 
-        // 从包含 UUID 的数组条目中提取 {id, title}
-        // RPC 响应结构不固定，需要智能查找
+        // 改进的遍历逻辑
         function traverse(arr, depth = 0) {
-            if (depth > 5 || !Array.isArray(arr)) return;
+            if (depth > 8 || !Array.isArray(arr)) return; // 增加深度限制
+            
+            // 检查当前数组是否看起来像是一个 Notebook 条目
+            // 特征：包含一个 UUID 和一个短字符串标题
+            let id = null;
+            let title = null;
+            
             for (const item of arr) {
-                if (!Array.isArray(item)) continue;
+                if (typeof item === 'string') {
+                    if (!id && uuidRegex.test(item) && item.length > 20) {
+                         id = item;
+                    } else if (!title && !uuidRegex.test(item) && item.length > 0 && item.length < 100) {
+                         // 排除一些特定的干扰词
+                         if (!['notebook', 'user', 'google'].includes(item.toLowerCase())) {
+                             title = item;
+                         }
+                    }
+                }
+            }
 
-                // 查找包含 UUID（id）的条目
-                let id = null, title = null;
-                for (let i = 0; i < Math.min(item.length, 10); i++) {
-                    if (typeof item[i] === 'string') {
-                        if (!id && uuidRegex.test(item[i]) && item[i].length > 20) {
-                            id = item[i];  // 第一个 UUID 是 notebook ID
-                        } else if (id && !title && !uuidRegex.test(item[i]) && item[i].length > 0 && item[i].length < 200) {
-                            title = item[i];  // ID 之后的第一个非 UUID 短字符串是标题
-                        }
-                    }
+            if (id && title) {
+                 if (!notebooks.find(n => n.id === id)) {
+                    notebooks.push({ id, title });
                 }
-                if (id && title) {
-                    // 确保不重复
-                    if (!notebooks.find(n => n.id === id)) {
-                        notebooks.push({ id, title });
-                    }
-                } else {
-                    traverse(item, depth + 1);
-                }
+            }
+
+            // 继续递归
+            for (const item of arr) {
+                if (Array.isArray(item)) traverse(item, depth + 1);
             }
         }
         traverse(data);
-        console.log('Gemini Exporter (NLM): 原始解析 notebooks:', JSON.stringify(notebooks));
-        return notebooks;
+
+        // 过滤掉官方示例 Notebook
+        const EXCLUDED_TITLES = [
+            'Archive 1945',
+            'Jane Austen: The Complete Works',
+            'How To Build A Life, from The Atlantic',
+            'Introduction to NotebookLM',
+            'Invention of the Telephone',
+            'Financial Analysis'
+        ];
+        
+        const filtered = notebooks.filter(n => !EXCLUDED_TITLES.includes(n.title));
+
+        console.log('Gemini Exporter (NLM): 解析 notebooks 结果:', JSON.stringify(filtered));
+        return filtered;
     }
 
     async function createNotebook(title) {
+        console.log('Gemini Exporter (NLM): 正在创建 Notebook:', title);
         const data = await nlmRPC(RPC.CREATE_NOTEBOOK, [
             title,
             null, null, [2],
@@ -158,21 +214,14 @@ if (window.__GE_NLM_LOADED) {
 
         if (!data) throw new Error('创建 Notebook 失败：服务器无响应');
 
-        // 從响应中提取 notebookId（uuid 格式）
-        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-        function findId(obj, depth = 0) {
-            if (depth > 5) return null;
-            if (typeof obj === 'string' && uuidRegex.test(obj)) return obj;
-            if (Array.isArray(obj)) {
-                for (const item of obj) {
-                    const found = findId(item, depth + 1);
-                    if (found) return found;
-                }
-            }
-            return null;
-        }
-        const notebookId = findId(data);
-        if (!notebookId) throw new Error('创建 Notebook 成功，但无法获取 ID');
+        // 使用通用查找工具寻找 ID
+        const ids = deepFindUUIDs(data);
+        // 通常 ID 会出现多次，取第一个唯一的
+        const notebookId = ids[0];
+        
+        console.log('Gemini Exporter (NLM): 创建响应中找到的 IDs:', ids);
+
+        if (!notebookId) throw new Error('创建 Notebook 成功，但无法从响应中解析 ID');
         return notebookId;
     }
 
@@ -220,77 +269,84 @@ if (window.__GE_NLM_LOADED) {
             const { notebookTitle, sourceTitle, content } = msg;
             (async () => {
                 try {
-                    showToast('🔍 正在查找已有 Notebook...');
-                    let notebookId = null;
+                    showToast('🔍 正在检查当前 Notebook...');
 
-                    // === 方式一：从 DOM 直接读取（更可靠） ===
-                    // HTML: <span class="project-button-title" id="project-{UUID}-title">标题</span>
-                    try {
-                        // 等待 DOM 渲染完成（最多 5 秒）
-                        let titleSpans = document.querySelectorAll('.project-button-title');
-                        for (let retry = 0; retry < 10 && titleSpans.length === 0; retry++) {
-                            await new Promise(r => setTimeout(r, 500));
-                            titleSpans = document.querySelectorAll('.project-button-title');
+                    // === 0. 检查当前上下文 ===
+                    const urlMatch = window.location.href.match(/\/notebook\/([a-zA-Z0-9-]+)/);
+                    const isInNotebookPage = !!urlMatch;
+                    let notebookId = null;
+                    
+                    if (isInNotebookPage) {
+                        const currentId = urlMatch[1];
+                        // 尝试获取当前 Notebook 标题
+                        let currentTitle = '';
+                        const titleEl = document.querySelector('.title-label-inner'); 
+                        if (titleEl) {
+                            currentTitle = titleEl.textContent.trim();
+                        } else {
+                            currentTitle = document.title.split(' - ')[0].trim();
                         }
-                        const domNotebooks = [];
-                        for (const span of titleSpans) {
-                            const t = span.textContent?.trim() || '';
-                            const idMatch = span.id?.match(/^project-(.+)-title$/);
-                            if (idMatch && t) domNotebooks.push({ id: idMatch[1], title: t });
+
+                        console.log(`Gemini Exporter (NLM): 当前在 Notebook「${currentTitle}」 (ID: ${currentId})`);
+
+                        if (currentTitle === notebookTitle) {
+                            notebookId = currentId;
+                            showToast(`📓 当前已在「${currentTitle}」，直接导入...`);
                         }
-                        console.log('Gemini Exporter (NLM): DOM 方式找到', domNotebooks.length, '个 Notebook:',
-                            domNotebooks.map(n => `"${n.title}"`).join(', '));
-                        if (domNotebooks.length > 0) {
-                            const existing = domNotebooks.find(n => n.title === notebookTitle);
-                            if (existing) {
-                                notebookId = existing.id;
-                                console.log('Gemini Exporter (NLM): DOM 匹配到:', existing.title, existing.id);
-                                showToast(`📓 找到已有 Notebook「${existing.title}」，直接导入...`);
-                            }
-                        }
-                    } catch (domErr) {
-                        console.warn('Gemini Exporter (NLM): DOM 查询失败:', domErr.message);
                     }
 
-                    // === 方式二：RPC 回退（DOM 未找到时） ===
+                    // === 1. 如果不在目标 Notebook，查找目标 Notebook ID ===
                     if (!notebookId) {
+                        showToast('🔍 正在查找目标 Notebook...');
+                        
+                        // 尝试 RPC 查找
                         try {
                             const notebooks = await listNotebooks();
-                            console.log('Gemini Exporter (NLM): RPC 方式找到', notebooks.length, '个:',
-                                notebooks.map(n => `"${n.title}"`).join(', '));
                             const existing = notebooks.find(n => {
                                 const t = n.title?.trim() || '';
                                 return t === notebookTitle || t.startsWith(notebookTitle);
                             });
+                            
                             if (existing) {
                                 notebookId = existing.id;
-                                console.log('Gemini Exporter (NLM): RPC 匹配到:', existing.title, existing.id);
-                                showToast(`📓 找到已有 Notebook「${existing.title}」，直接导入...`);
-                            } else {
-                                console.log('Gemini Exporter (NLM): 未找到同名 Notebook');
+                                showToast(`📓 找到 Notebook「${existing.title}」，准备导入...`);
                             }
-                        } catch (listErr) {
-                            console.warn('Gemini Exporter (NLM): RPC 查询失败:', listErr.message);
+                        } catch (e) {
+                            console.warn('List notebooks failed:', e);
                         }
                     }
+
+                    // === 2. 如果仍未找到，创建新 Notebook ===
                     if (!notebookId) {
-                        showToast('🔄 正在创建 Notebook...');
+                        showToast('🔄 正在创建新 Notebook...');
                         notebookId = await createNotebook(notebookTitle);
                         console.log('Gemini Exporter (NLM): 已创建新 Notebook:', notebookId);
                     }
+
+                    // === 3. 执行导入 ===
                     showToast('🔄 正在导入对话内容...');
+                    
+                    // 无论是否在当前 Notebook，都尝试直接通过 RPC 导入
+                    // NotebookLM 的 addSources RPC 通常支持跨 Notebook 操作 (只要提供了正确的 notebookId)
                     await addTextSource(notebookId, sourceTitle, content);
+                    
                     showToast(`✅ 已成功导入到「${notebookTitle}」`, 'success');
                     sendResponse({ success: true, notebookId });
-                    setTimeout(() => {
-                        window.location.href = `https://notebooklm.google.com/notebook/${notebookId}`;
-                    }, 1800);
+                    
+                    // === 4. 如果不在当前 Notebook，跳转过去 ===
+                    if (!isInNotebookPage || urlMatch[1] !== notebookId) {
+                        setTimeout(() => {
+                            window.location.href = `https://notebooklm.google.com/notebook/${notebookId}`;
+                        }, 1000);
+                    }
+
                 } catch (e) {
+                    console.error('Import failed:', e);
                     showToast(`❌ 导入失败：${e.message}`, 'error');
                     sendResponse({ success: false, error: e.message });
                 }
             })();
-            return true;
+            return true; // Keep channel open
         }
 
         if (msg.action === 'nlm_list_notebooks') {
@@ -299,25 +355,6 @@ if (window.__GE_NLM_LOADED) {
                     const notebooks = await listNotebooks();
                     sendResponse({ success: true, notebooks });
                 } catch (e) {
-                    sendResponse({ success: false, error: e.message });
-                }
-            })();
-            return true;
-        }
-
-        if (msg.action === 'nlm_import_to_existing') {
-            const { notebookId, notebookTitle, sourceTitle, content } = msg;
-            (async () => {
-                try {
-                    showToast('🔄 正在导入对话内容...');
-                    await addTextSource(notebookId, sourceTitle, content);
-                    showToast(`✅ 已成功导入到「${notebookTitle}」`, 'success');
-                    sendResponse({ success: true });
-                    setTimeout(() => {
-                        window.location.href = `https://notebooklm.google.com/notebook/${notebookId}`;
-                    }, 1800);
-                } catch (e) {
-                    showToast(`❌ 导入失败：${e.message}`, 'error');
                     sendResponse({ success: false, error: e.message });
                 }
             })();

@@ -32,6 +32,7 @@ if (window.__GE_CONTENT_LOADED) {
   // 获取对话标题
   // ============================================================
   function getConversationTitle() {
+    // 1. 尝试从侧边栏或标题栏获取
     const selectors = [
       'a[aria-current="true"] .conversation-title',
       'a.selected .conversation-title',
@@ -42,14 +43,32 @@ if (window.__GE_CONTENT_LOADED) {
         const el = document.querySelector(sel);
         if (el) {
           const text = el.textContent.trim();
-          if (text.length > 1 && !['gemini', 'google gemini', 'google'].includes(text.toLowerCase()))
+          if (text.length > 1 && !['gemini', 'google gemini', 'google', 'chat'].includes(text.toLowerCase()))
             return text.replace(/[<>:"/\\|?*]+/g, '_');
         }
       } catch (e) { }
     }
+
+    // 2. 尝试提取第一条用户提问内容 (截取前 30 字符)
+    try {
+        // 查找常见的用户提问容器 (根据 Gemini DOM 结构调整)
+        const userQueries = document.querySelectorAll('.query-text-line, .user-query, [data-test-id="user-query"]');
+        if (userQueries.length > 0) {
+            const firstQuery = userQueries[0].textContent.trim();
+            if (firstQuery) {
+                // 移除换行，截取前 30 个字符
+                let safe = firstQuery.replace(/\s+/g, ' ').substring(0, 30);
+                return safe.replace(/[<>:"/\\|?*]+/g, '_');
+            }
+        }
+    } catch (e) { }
+
+    // 3. 兜底：使用 document.title 或时间戳
     let title = document.title || 'Gemini_Chat';
     title = title.replace(/\s*[-–—|]\s*(Gemini|Google DeepMind|Google).*$/i, '');
-    if (['google gemini', 'gemini', 'google'].includes(title.toLowerCase())) return 'Gemini_Chat';
+    if (['google gemini', 'gemini', 'google', 'notebooklm'].includes(title.toLowerCase())) {
+        return 'Gemini_Chat_' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+    }
     return title.replace(/[<>:"/\\|?*]+/g, '_').trim() || 'Gemini_Chat';
   }
 

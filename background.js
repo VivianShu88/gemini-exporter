@@ -2,9 +2,29 @@
 // 负责协调 Gemini 页面 content script 和 NotebookLM content script 之间的通信
 
 // ============================================================
-// 插件安装/更新时自动向已有标签页注入最新 content script
+// 插件安装/更新时自动向已有标签页注入最新 content script，并注册右键菜单
 // ============================================================
 chrome.runtime.onInstalled.addListener(async (details) => {
+    // 注册右键菜单
+    chrome.contextMenus.create({
+        id: "gemini_export_root",
+        title: "GeminiExport: 处理选中文本",
+        contexts: ["selection"],
+        documentUrlPatterns: ["https://gemini.google.com/*", "https://notebooklm.google.com/*"]
+    });
+    chrome.contextMenus.create({
+        id: "export_selection_md",
+        parentId: "gemini_export_root",
+        title: "下载为 Markdown 文件",
+        contexts: ["selection"]
+    });
+    chrome.contextMenus.create({
+        id: "export_selection_nlm",
+        parentId: "gemini_export_root",
+        title: "发送至其他 NotebookLM",
+        contexts: ["selection"]
+    });
+
     if (details.reason === 'install' || details.reason === 'update') {
         console.log('[GeminiExport BG] 插件更新，重新注入 content scripts...');
 
@@ -31,7 +51,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
                 try {
                     await chrome.scripting.executeScript({
                         target: { tabId: tab.id },
-                        files: ['notebooklm-content.js']
+                        files: ['turndown.js', 'notebooklm-content.js', 'notebooklm-inject.js']
                     });
                     console.log('[GeminiExport BG] 已注入 NLM 标签页:', tab.id);
                 } catch (e) {
@@ -62,6 +82,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return true;
     }
 
+    // === 4. 通用下载文件 (支持子目录) ===
+    if (msg.action === 'download_file') {
+        chrome.downloads.download({
+            url: msg.url,
+            filename: msg.filename,
+            conflictAction: 'uniquify',
+            saveAs: false
+        }, (downloadId) => {
+            if (chrome.runtime.lastError) {
+                console.error('[GeminiExport BG] 下载失败:', chrome.runtime.lastError);
+                sendResponse({ success: false, error: chrome.runtime.lastError.message });
+            } else {
+                sendResponse({ success: true, downloadId });
+            }
+        });
+        return true;
+    }
+
 });
 
 /**
@@ -69,9 +107,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
  */
 async function handleNLMAction(action, data, sendResponse) {
     try {
-        const tabId = await getOrCreateNLMTab();
+        let tabId = await getOrCreateNLMTab();
 
-        // 🔑 关键：强制注入最新 notebooklm-content.js，确保去重等新逻辑生效
+        // 🔑 关键：强制注入最新 notebooklm-content.js
         try {
             await chrome.scripting.executeScript({
                 target: { tabId },
@@ -85,11 +123,45 @@ async function handleNLMAction(action, data, sendResponse) {
         // 等待脚本初始化
         await new Promise(r => setTimeout(r, 300));
 
-        const response = await sendToNLMTab(tabId, { action, ...data });
+        let response = await sendToNLMTab(tabId, { action, ...data });
+
+        // 如果 content script 返回 retryInNewTab，说明当前在别的笔记本中，需新建标签页处理
+        if (response.retryInNewTab) {
+            console.log('[GeminiExport BG] 目标不匹配且在具体笔记本中，切换到新标签页重试...');
+            tabId = await createNewNLMTab();
+            
+            // 再次注入
+            await chrome.scripting.executeScript({
+                target: { tabId },
+                files: ['notebooklm-content.js']
+            });
+            await new Promise(r => setTimeout(r, 500));
+            
+            // 再次发送（此时在新标签页，必定不是具体笔记本，会走 RPC 查找流程）
+            response = await sendToNLMTab(tabId, { action, ...data });
+        }
+
         sendResponse({ success: true, ...response });
     } catch (e) {
         sendResponse({ success: false, error: e.message });
     }
+}
+
+/**
+ * 创建全新的 NotebookLM 标签页
+ */
+function createNewNLMTab() {
+    return new Promise((resolve) => {
+        chrome.tabs.create({ url: 'https://notebooklm.google.com/', active: true }, (tab) => {
+             const listener = (tabId, info) => {
+                if (tabId === tab.id && info.status === 'complete') {
+                    chrome.tabs.onUpdated.removeListener(listener);
+                    setTimeout(() => resolve(tabId), 1500); // 稍微多等一会儿确保加载
+                }
+            };
+            chrome.tabs.onUpdated.addListener(listener);
+        });
+    });
 }
 
 /**
@@ -102,21 +174,9 @@ function getOrCreateNLMTab() {
                 const tab = tabs[0];
                 chrome.tabs.update(tab.id, { active: true });
                 chrome.windows.update(tab.windowId, { focused: true });
-
-                // 如果不在首页（notebook 内页），先导航回首页以便 DOM 读取 notebook 列表
-                const isHomepage = !tab.url || tab.url === 'https://notebooklm.google.com/' ||
-                    tab.url === 'https://notebooklm.google.com';
-                if (!isHomepage) {
-                    console.log('[GeminiExport BG] NLM 不在首页，导航到首页...');
-                    chrome.tabs.update(tab.id, { url: 'https://notebooklm.google.com/' });
-                    const listener = (tabId, info) => {
-                        if (tabId === tab.id && info.status === 'complete') {
-                            chrome.tabs.onUpdated.removeListener(listener);
-                            setTimeout(() => resolve(tabId), 1000);
-                        }
-                    };
-                    chrome.tabs.onUpdated.addListener(listener);
-                } else if (tab.status === 'complete') {
+                
+                // 移除强制导航到首页的逻辑，优先保留用户当前上下文
+                if (tab.status === 'complete') {
                     resolve(tab.id);
                 } else {
                     const listener = (tabId, info) => {
@@ -129,15 +189,7 @@ function getOrCreateNLMTab() {
                 }
             } else {
                 // 创建新标签页
-                chrome.tabs.create({ url: 'https://notebooklm.google.com', active: true }, (tab) => {
-                    const listener = (tabId, info) => {
-                        if (tabId === tab.id && info.status === 'complete') {
-                            chrome.tabs.onUpdated.removeListener(listener);
-                            setTimeout(() => resolve(tabId), 1000);
-                        }
-                    };
-                    chrome.tabs.onUpdated.addListener(listener);
-                });
+                createNewNLMTab().then(resolve);
             }
         });
     });
@@ -164,3 +216,41 @@ function sendToNLMTab(tabId, message, retries = 3) {
         attempt(retries);
     });
 }
+
+/**
+ * 监听右键划词菜单点击事件 (方案 C)
+ */
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+    if (!info.selectionText) return;
+
+    if (info.menuItemId === "export_selection_md") {
+        const titleText = info.selectionText.substring(0, 10).replace(/[\r\n]+/g, ' ').trim() || 'Snippet';
+        const safeTitle = titleText.replace(/[<>:"/\\|?*：？]/g, '-');
+        const filename = `${safeTitle}.md`;
+
+        let mdText = info.selectionText;
+        const dataUrl = 'data:text/markdown;charset=utf-8,' + encodeURIComponent(mdText);
+
+        chrome.downloads.download({
+            url: dataUrl,
+            filename: filename,
+            saveAs: false
+        }, (downloadId) => {
+            if (chrome.runtime.lastError) {
+                console.error('[GeminiExport BG] 右键下载失败:', chrome.runtime.lastError.message);
+            } else {
+                console.log('[GeminiExport BG] 右键下载成功');
+            }
+        });
+    } else if (info.menuItemId === "export_selection_nlm") {
+        // 由于 Background 无法直接执行 prompt，委托当前选中的 Tab 前端进行弹窗提示
+        chrome.tabs.sendMessage(tab.id, {
+            action: 'prompt_for_notebook',
+            text: info.selectionText
+        }, (response) => {
+            if (chrome.runtime.lastError) {
+                console.error('[GeminiExport BG] 请求 NLM 转移失败', chrome.runtime.lastError.message);
+            }
+        });
+    }
+});
